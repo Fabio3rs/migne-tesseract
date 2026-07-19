@@ -43,11 +43,15 @@ def run_command(cmd, *args, env=None):
     Helper function to run a command and append its output to a log. Aborts early if
     the program file is not found.
     """
+    # Try to locate the command in common subdirectories first. Use the
+    # returned path from shutil.which(candidate) directly.
     for d in ('', 'api/', 'training/'):
-        testcmd = shutil.which(f'{d}{cmd}')
-        if shutil.which(testcmd):
-            cmd = testcmd
+        candidate = f'{d}{cmd}'
+        path = shutil.which(candidate)
+        if path:
+            cmd = path
             break
+    # Final check: ensure the resolved cmd is executable
     if not shutil.which(cmd):
         err_exit(f'{cmd} not found')
 
@@ -57,7 +61,9 @@ def run_command(cmd, *args, env=None):
         log.debug(arg)
         # Workaround for https://bugs.python.org/issue33617
         # TypeError: argument of type 'WindowsPath' is not iterable
-        if isinstance(arg, pathlib.WindowsPath):
+        # Convert pathlib.Path (any flavour) to str so subprocess receives
+        # native strings rather than Path objects.
+        if isinstance(arg, pathlib.Path):
             args[idx] = str(arg)
 
     proc = subprocess.run(
@@ -211,28 +217,29 @@ def phase_I_generate_image(ctx, par_factor=None):
             # Parse .bigram_freqs file and compose a .train_ngrams file with text
             # for tesseract to recognize during training. Take only the ngrams whose
             # combined weight accounts for 95% of all the bigrams in the language.
+            # Read lines and build a stable list of records since we'll
+            # iterate multiple times. Previously a generator was used and
+            # became exhausted causing an empty output file.
             lines = (
-                pathlib.Path(ctx.bigram_freqs_file)
-                .read_text(encoding='utf-8')
-                .split('\n')
+                pathlib.Path(ctx.bigram_freqs_file).read_text(encoding='utf-8').split('\n')
             )
-            records = (line.split() for line in lines)
+            records_list = [line.split() for line in lines if line.strip()]
             p = 0.99
-            ngram_frac = p * sum(
-                int(rec[1]) for rec in records if len(rec) >= 2
-            )
+            ngram_frac = p * sum(int(rec[1]) for rec in records_list if len(rec) >= 2)
 
-            with pathlib.Path(ctx.train_ngrams_file).open(
-                'w', encoding='utf-8'
-            ) as f:
+            with pathlib.Path(ctx.train_ngrams_file).open('w', encoding='utf-8') as f:
                 cumsum = 0
-                for bigram, count in sorted(
-                    records, key=itemgetter(1), reverse=True
-                ):
+                for bigram, count in sorted(records_list, key=itemgetter(1), reverse=True):
+                    if len((bigram, count)) < 2:
+                        continue
                     if cumsum > ngram_frac:
                         break
                     f.write(bigram + ' ')
-                    cumsum += count
+                    try:
+                        cumsum += int(count)
+                    except Exception:
+                        # Skip malformed lines
+                        continue
 
             check_file_readable(ctx.train_ngrams_file)
 
@@ -328,22 +335,20 @@ def phase_E_extract_features(ctx, box_config, ext):
 
     log.info(f"Using TESSDATA_PREFIX={tessdata_environ['TESSDATA_PREFIX']}")
 
-    with tqdm(
-        total=len(img_files)
-    ) as pbar, concurrent.futures.ThreadPoolExecutor(
-        max_workers=2
+    with tqdm(total=len(img_files)) as pbar, concurrent.futures.ThreadPoolExecutor(
+        max_workers=12
     ) as executor:
         futures = []
         for img_file in img_files:
-            future = executor.submit(
-                run_command,
-                'tesseract',
-                img_file,
-                pathlib.Path(img_file).with_suffix(''),
-                *box_config,
-                config,
-                env=tessdata_environ,
-            )
+            # Build argument list and avoid passing empty config string as an
+            # argument to tesseract.
+            tgt = pathlib.Path(img_file).with_suffix('')
+            cmd_args = [img_file, tgt]
+            cmd_args.extend(box_config)
+            if config:
+                cmd_args.append(str(config))
+
+            future = executor.submit(run_command, 'tesseract', *cmd_args, env=tessdata_environ)
             futures.append(future)
 
         for future in concurrent.futures.as_completed(futures):

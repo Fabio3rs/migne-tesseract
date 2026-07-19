@@ -50,6 +50,7 @@ class TrainingArguments(argparse.Namespace):
         self.run_shape_clustering = False
         self.extract_font_properties = True
         self.distort_image = False
+        self.leading = None
 
     def __eq__(self, other):
         return (
@@ -66,6 +67,7 @@ class TrainingArguments(argparse.Namespace):
             and self.run_shape_clustering == other.run_shape_clustering
             and self.extract_font_properties == other.extract_font_properties
             and self.distort_image == other.distort_image
+            and self.leading == other.leading
         )
 
 
@@ -182,6 +184,13 @@ def get_argument_parser():
         type=int,
         default=12,
         help='Size of printed text.',
+    )
+
+    parser.add_argument(
+        '--leading',
+        metavar='LEADING',
+        default=None,
+        help='Inter-line space (in pixels) to use when rendering training data. If unspecified, the default leading for the font will be used.',
     )
 
     return parser

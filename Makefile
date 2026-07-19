@@ -53,7 +53,7 @@ TESSDATA_REPO = _best
 # If EPOCHS is given, it is used to set MAX_ITERATIONS.
 ifeq ($(EPOCHS),)
 # Max iterations. Default: $(MAX_ITERATIONS)
-MAX_ITERATIONS := 10000
+MAX_ITERATIONS := 100000
 else
 MAX_ITERATIONS := -$(EPOCHS)
 endif
@@ -69,7 +69,7 @@ LEARNING_RATE := 0.002
 endif
 
 # Network specification. Default: $(NET_SPEC)
-NET_SPEC := [1,36,0,1 Ct3,3,16 Mp3,3 Lfys48 Lfx96 Lrx96 Lfx192 O1c\#\#\#]
+NET_SPEC := [1,48,0,1 Ct3,3,16 Mp3,3 Lfys96 Lfx192 Lrx192 Lfx384 O1c\#\#\#]
 
 TESSERACT_SCRIPTS := Arabic Armenian Bengali Bopomofo Canadian_Aboriginal Cherokee Cyrillic
 TESSERACT_SCRIPTS += Devanagari Ethiopic Georgian Greek Gujarati Gurmukhi
