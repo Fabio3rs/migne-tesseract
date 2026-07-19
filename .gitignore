@@ -2,3 +2,44 @@
 *.built
 *.BAK
 *~
+
+# Local Python environments and caches
+.venv/
+.pytest_cache/
+__pycache__/
+scripts/__pycache__/
+tests/__pycache__/
+src/tesstrain.egg-info/
+
+# Local training assets, corpora, and experiments
+langdata_lstm-main/
+work/
+old/
+tagged_text/
+tagged_text.training_text
+tesseract/
+
+# Generated OCR/training artifacts
+*.checkpoint
+*.lstm
+*.traineddata
+*.unicharset
+*.training_files.txt
+*.log
+*.box
+*.tif
+*.bin.png
+*.nrm.png
+
+# Keep the current packaged model and committed examples
+!migne.traineddata
+!example/
+!example/*.txt
+!example/*.png
+
+# Local notes and scratch files
+fonts.conf
+listas.txt
+outputteste2.txt
+text.txt
+unicharset_warnings.log

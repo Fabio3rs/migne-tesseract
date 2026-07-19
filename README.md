@@ -1,236 +1,245 @@
-# tesstrain
+# migne
 
-> Training workflow for Tesseract 5 as a Makefile for dependency tracking.
+`migne` is a custom Tesseract LSTM training workspace for OCR of Migne-era patristic material. It builds on the `tesstrain` example workflow, but this repository is now tailored to the needs of the `BibliothecaPatristica` project rather than serving as a generic upstream mirror.
 
-* [Installation](#installation)
-    * [Auxiliaries](#auxiliaries)
-    * [Leptonica, Tesseract](#leptonica-tesseract)
-       * [Windows](#windows)
-    * [Python](#python)
-    * [Language data](#language-data)
-* [Usage](#usage)    
-    * [Choose the model name](#choose-the-model-name)
-    * [Provide ground truth data](#provide-ground-truth-data)
-    * [Train](#train)
-    * [Change directory assumptions](#change-directory-assumptions)
-    * [Make model files (traineddata)](#make-model-files-traineddata)
-    * [Plotting CER](#plotting-cer)
-* [License](#license)
+## Relationship to `tesstrain`
 
-## Installation
+This repository started from the Tesseract `tesstrain` example project and still preserves that lineage in its structure, training targets, and local wrapper code under [`src/tesstrain`](./src/tesstrain). The difference is scope: upstream `tesstrain` is a general training toolkit, while this repository documents and adapts that toolkit for the `migne` model and the OCR requirements of the Migne Patrologia corpus.
 
-### Auxiliaries
+If you are looking for generic or upstream-oriented `tesstrain` usage, keep [`src/README.md`](./src/README.md) as the reference for the bundled training package and use this top-level README as the project-specific guide.
 
-You will need at least GNU `make` (minimal version 4.2), `wget`, `find`, `bash`, and `unzip`.
+## Scope
 
-### Leptonica, Tesseract
+`migne` is intended as a bilingual Greek-Latin OCR model for Migne-era patristic printing, especially *Patrologia Latina* and *Patrologia Graeca* pages that mix both scripts, sometimes within the same line.
 
-You will need a recent version (>= 5.3) of tesseract built with the
-training tools and matching leptonica bindings.
-[Build](https://tesseract-ocr.github.io/tessdoc/Compiling)
-[instructions](https://tesseract-ocr.github.io/tessdoc/Compiling-%E2%80%93-GitInstallation)
-and more can be found in the [Tesseract User Manual](https://tesseract-ocr.github.io/tessdoc/).
+Its primary target is the typography and page texture of the Migne Patrologia corpus: Didot-like typefaces, nineteenth-century editorial conventions, mixed-script composition, and the scan degradation patterns typical of those volumes. It is not a general-purpose historical OCR model for arbitrary early modern or nineteenth-century prints.
 
-#### Windows
+## Project Context
 
-  1. Install the latest tesseract (e.g. from https://digi.bib.uni-mannheim.de/tesseract/), and make sure that tesseract is added to your PATH.
-  2. Install [Python 3](https://www.python.org/downloads/)
-  3. Install [Git SCM to Windows](https://gitforwindows.org/) - it provides a lot of linux utilities on Windows (e.g. `find`, `unzip`, `rm`) and put `C:\Program Files\Git\usr\bin` to the beginning of your PATH variable (temporarily you can do it in `cmd` with `set PATH=C:\Program Files\Git\usr\bin;%PATH%` - unfortunately there are several Windows tools with the same name as on linux (`find`, `sort`) with different behavior/functionality and there is need to avoid them during training.
-  4. Install winget/[Windows Package Manager](https://github.com/microsoft/winget-cli/releases/) and then run `winget install ezwinports.make` and `winget install wget` to install missing tools.
+`migne` is part of the broader `BibliothecaPatristica` effort:
 
-### Python
+- Project site: <https://fabio3rs.github.io/BibliothecaPatristica/>
+- Related repository: <https://github.com/Fabio3rs/BibliothecaPatristica>
 
-You need a recent version of Python 3.x. For image processing the Python library `Pillow` is used.
-If you don't have a global installation, please use the provided requirements file `pip install -r requirements.txt`.
+The larger goal is a reproducible OCR and text-processing workflow for patristic corpora, including *Patrologia Latina* and *Patrologia Graeca*.
 
+Part of the engineering and documentation work around this repository has involved LLM-based agents as research and development assistants. That should be distinguished from both the historical source corpora and the separate VLM/LLM OCR pipeline referenced in the example notes.
 
-### Language data
+## Why a Custom Model
 
-Tesseract expects some configuration data (a file `radical-stroke.txt` and `*.unicharset` for all scripts) in `DATA_DIR`.
-To fetch them:
+Standard Tesseract models tend to degrade on Migne material because the corpus mixes several difficult conditions:
 
-    make tesseract-langdata
+- nineteenth-century typography and page design
+- degraded scans, bleed, and uneven thresholding
+- historical punctuation and non-modern editorial conventions
+- embedded Greek and mixed-script lines
+- corpus-specific glyph distribution not well represented in generic training sets
 
-(While this step is only needed once and implicitly included in the `training` target,
-you might want to run it explicitly beforehand.)
+The repository focuses on a specialized model and training process for those conditions rather than relying on stock OCR data.
 
-## Usage
+## What This Repository Contains
 
-### Choose the model name
+The tracked repository currently provides:
 
-Choose a name for your model. By convention, Tesseract stack models including
-language-specific resources use (lowercase) three-letter codes defined in
-[ISO 639](https://en.wikipedia.org/wiki/List_of_ISO_639-1_codes) with additional
-information separated by underscore. E.g., `chi_tra_vert` for **tra**ditional
-Chinese with **vert**ical typesetting. Language-independent (i.e. script-specific)
-models use the capitalized name of the script type as an identifier. E.g.,
-`Hangul_vert` for Hangul script with vertical typesetting. In the following,
-the model name is referenced by `MODEL_NAME`.
+- a customized [`Makefile`](./Makefile) for Tesseract training, unicharset generation, checkpointing, evaluation, and plotting
+- `migne`-oriented helper scripts such as `make_train_v2.sh`, `generate_eval_train.py`, `chunk_manager.py`, and ground-truth conversion tools
+- a Python wrapper under [`src/tesstrain`](./src/tesstrain) for synthetic data generation via the local `tesstrain` package
+- technical notes in [`pipeline_bibliotheca_patristica.md`](./pipeline_bibliotheca_patristica.md) and [`docs/cli_training_guidelines.md`](./docs/cli_training_guidelines.md)
 
-### Provide ground truth data
+The default tracked network specification for from-scratch training is:
 
-Place ground truth consisting of line images and transcriptions in the folder
-`data/MODEL_NAME-ground-truth`. This list of files will be split into training and
-evaluation data, the ratio is defined by the `RATIO_TRAIN` variable.
-
-Images must be TIFF and have the extension `.tif` or PNG and have the
-extension `.png`, `.bin.png`, or `.nrm.png`.
-
-Transcriptions must be single-line plain text and have the same name as the
-line image but with the image extension replaced by `.gt.txt`.
-
-The repository contains a ZIP archive with sample ground truth, see
-[ocrd-testset.zip](./ocrd-testset.zip). Extract it to `./data/foo-ground-truth` and run
-`make training`.
-
-**NOTE:** If you want to generate line images for transcription from a full
-page, see tips in [issue 7](https://github.com/OCR-D/ocrd-train/issues/7) and
-in particular [@Shreeshrii's shell
-script](https://github.com/OCR-D/ocrd-train/issues/7#issuecomment-419714852).
-
-### Train
-
-Run
-
-    make training MODEL_NAME=name-of-the-resulting-model
-
-
-which is a shortcut for
-
-    make unicharset lists proto-model tesseract-langdata training MODEL_NAME=name-of-the-resulting-model
-
-
-Run `make help` to see all the possible targets and variables:
-
-<!-- BEGIN-EVAL -w '```' '```' -- make help -->
+```text
+[1,48,0,1 Ct3,3,16 Mp3,3 Lfys96 Lfx192 Lrx192 Lfx384 O1c###]
 ```
 
-  Targets
+The repository also supports continuation and fine-tuning workflows through `START_MODEL`, depending on the training setup.
 
-    unicharset       Create unicharset
-    charfreq         Show character histogram
-    lists            Create lists of lstmf filenames for training and eval
-    training         Start training (i.e. create .checkpoint files)
-    traineddata      Create best and fast .traineddata files from each .checkpoint file
-    proto-model      Build the proto model
-    tesseract-langdata  Download stock unicharsets
-    evaluation       Evaluate .checkpoint models on eval dataset via lstmeval
-    plot             Generate train/eval error rate charts from training log
-    clean            Clean all generated files
+## Model Snapshot
 
-  Variables
+For the current `migne.traineddata` artifact, `combine_tessdata` reports the following LSTM layout:
 
-    MODEL_NAME         Name of the model to be built. Default: foo
-    START_MODEL        Name of the model to continue from (i.e. fine-tune). Default: ''
-    PROTO_MODEL        Name of the prototype model. Default: OUTPUT_DIR/MODEL_NAME.traineddata
-    WORDLIST_FILE      Optional file for dictionary DAWG. Default: OUTPUT_DIR/MODEL_NAME.wordlist
-    NUMBERS_FILE       Optional file for number patterns DAWG. Default: OUTPUT_DIR/MODEL_NAME.numbers
-    PUNC_FILE          Optional file for punctuation DAWG. Default: OUTPUT_DIR/MODEL_NAME.punc
-    DATA_DIR           Data directory for output files, proto model, start model, etc. Default: data
-    OUTPUT_DIR         Output directory for generated files. Default: DATA_DIR/MODEL_NAME
-    GROUND_TRUTH_DIR   Ground truth directory. Default: OUTPUT_DIR-ground-truth
-    TESSDATA_REPO      Tesseract model repo to use (_fast or _best). Default: _best
-    TESSDATA           Path to the directory containing START_MODEL.traineddata
-                       (for example tesseract-ocr/tessdata_best). Default: ./usr/share/tessdata
-    MAX_ITERATIONS     Max iterations. Default: 10000
-    EPOCHS             Set max iterations based on the number of lines for training. Default: none
-    DEBUG_INTERVAL     Debug Interval. Default:  0
-    LEARNING_RATE      Learning rate. Default: 0.0001 with START_MODEL, otherwise 0.002
-    NET_SPEC           Network specification (in VGSL) for new model from scratch. Default: [1,36,0,1 Ct3,3,16 Mp3,3 Lfys48 Lfx96 Lrx96 Lfx256 O1c###]
-    FINETUNE_TYPE      Fine-tune Training Type - Impact, Plus, Layer or blank. Default: ''
-    LANG_TYPE          Language Type - Indic, RTL or blank. Default: ''
-    PSM                Page segmentation mode. Default: 13
-    RANDOM_SEED        Random seed for shuffling of the training data. Default: 0
-    RATIO_TRAIN        Ratio of train / eval training data. Default: 0.90
-    TARGET_ERROR_RATE  Stop training if the character error rate (CER in percent) gets below this value. Default: 0.01
-    LOG_FILE           File to copy training output to and read plot figures from. Default: OUTPUT_DIR/training.log
+```text
+[1,48,0,1 Ct3,3,16 Mp3,3 Lfys96 Lfx192 Lrx192 Lfx384 O1c1008]
 ```
 
-<!-- END-EVAL -->
+That same inspection reports:
 
-### Choose training regime
+- `iteration=34798600`
+- `sample_iteration=34827205`
+- `recoding=1`
+- `null_char=1006`
+- `learning_rate=0.002`
+- `momentum=0.5`
+- `adam_beta=0.999`
 
-First, decide what [kind of training](https://tesseract-ocr.github.io/tessdoc/tess5/TrainingTesseract-5.html#introduction)
-you want.
+This is an experimental model snapshot, not a stable release. It reflects one packaged `migne.traineddata` artifact at a specific point in training; future builds may differ.
 
-* Fine-tuning: select (and install) a `START_MODEL`
-* From scratch: specify a `NET_SPEC` (see [documentation](https://tesseract-ocr.github.io/tessdoc/tess4/VGSLSpecs.html))
+## Current Training Workflow
 
-### Change directory assumptions
+The current workflow is split between synthetic data generation and Tesseract training:
 
-To override the default path name requirements, just set the respective variables in the above list:
+1. Prepare or generate line-level ground truth in `data/migne-ground-truth` or a chunked variant.
+2. Build file lists with `make lists MODEL_NAME=migne`.
+3. Generate the proto model and unicharset with the Makefile targets.
+4. Train checkpoints with `make training MODEL_NAME=migne`.
+5. Package intermediate or final checkpoints with `make traineddata MODEL_NAME=migne`.
+6. Evaluate and visualize progress with `make evaluation` and `make plot`.
 
-    make training MODEL_NAME=name-of-the-resulting-model DATA_DIR=/data GROUND_TRUTH_DIR=/data/GT
+For larger synthetic corpora, this repo includes [`make_train_v2.sh`](./make_train_v2.sh), which adds:
 
-If you want to use shell variables to override the make variables (for example because
-you are running tesstrain from a script or other makefile), then you can use the `-e` flag:
+- chunked text splitting
+- batch synthetic rendering
+- font selection control
+- exposure sweeps
+- optional distortion
+- resumable generation logs
 
-    MODEL_NAME=name-of-the-resulting-model DATA_DIR=/data GROUND_TRUTH_DIR=/data/GT make -e training
+## Who This Repo Is For
 
-### Make model files (traineddata)
+This repository is primarily for:
 
-When the training is finished, it will write a `traineddata` file which can be used
-for text recognition with Tesseract. Note that this file does not include a
-dictionary. The `tesseract` executable therefore prints a warning.
+- developers and researchers working on OCR training for Migne-era patristic material
+- contributors to the broader `BibliothecaPatristica` workflow
+- technical users who want to inspect, reproduce, or adapt the `migne` training setup
 
-It is also possible to create additional `traineddata` files from intermediate
-training results (the so-called checkpoints). This can even be done while the
-training is still running. Example:
+If you only want to try the current model snapshot on a page image, start with the inference steps below.
 
-    # Add MODEL_NAME and OUTPUT_DIR like for the training.
-    make traineddata
+## Quick Start
 
-This will create two directories `tessdata_best` and `tessdata_fast` in `OUTPUT_DIR`
-with a best (double based) and fast (int based) model for each checkpoint.
+Prerequisites are the usual Tesseract training tools plus the Python dependencies used by this repo. A local check script is available:
 
-It is also possible to create models for selected checkpoints only. Examples:
+```bash
+./check_pipeline_requirements.sh
+```
 
-    # Make traineddata for the checkpoint files of the last three weeks.
-    make traineddata CHECKPOINT_FILES="$(find data/foo -name '*.checkpoint' -mtime -21)"
+Typical Makefile-based training entrypoints:
 
-    # Make traineddata for the last two checkpoint files.
-    make traineddata CHECKPOINT_FILES="$(ls -t data/foo/checkpoints/*.checkpoint | head -2)"
+```bash
+make lists MODEL_NAME=migne
+make training MODEL_NAME=migne
+make traineddata MODEL_NAME=migne
+make plot MODEL_NAME=migne
+```
 
-    # Make traineddata for all checkpoint files with CER better than 1 %.
-    make traineddata CHECKPOINT_FILES="$(ls data/foo/checkpoints/*[^1-9]0.*.checkpoint)"
+To inspect all available targets and variables:
 
-Add `MODEL_NAME` and `OUTPUT_DIR` and replace `data/foo` with the output directory if needed.
+```bash
+make help
+```
 
-### Plotting CER
+## If You Only Want to Test the Model
 
-Training and Evaluation Character Error Rate (CER) can be plotted using Matplotlib:
+1. Copy `migne.traineddata` into a Tesseract `tessdata` directory, or point Tesseract to the correct parent directory with `--tessdata-dir`.
+2. Run `tesseract input.png output -l migne`.
+3. Try `--psm 6` for page or block OCR and `--psm 7` for isolated line crops.
 
-    # Make OUTPUT_DIR/MODEL_FILE.plot_*.png
-    make plot
+## Install and Inference
 
-All the variables defined above apply, but there is no explicit dependency on `training`.
+Tesseract looks for `*.traineddata` files inside a `tessdata` directory. For a custom model such as `migne`, the simplest setup is to place `migne.traineddata` in your local Tesseract `tessdata` directory and call it with `-l migne`.
 
-Still, the target depends on the `LOG_FILE` captured during training (just will not trigger
-training itself). Besides analysing the log file, this also directly evaluates the trained models
-(for each checkpoint) on the eval dataset. The latter is also available as an independent target
-`evaluation`:
+Linux:
 
-    # Make OUTPUT_DIR/eval/MODEL_FILE*.*.log
-    make evaluation
+```bash
+cp migne.traineddata /usr/share/tesseract-ocr/5/tessdata/
+tesseract input.png output -l migne --psm 6
+```
 
-Plotting can even be done while training is still running, and  will depict the training status
-up to that point. (It can be rerun any time the `LOG_FILE` has changed or new checkpoints written.)
+If your installation uses a different location, either copy the file to that `tessdata` directory or point Tesseract to the parent directory with `--tessdata-dir`:
 
-As an example, use the training data provided in [ocrd-testset.zip](./ocrd-testset.zip) to do some
-training and generate the plots:
+```bash
+tesseract --tessdata-dir /usr/share/tesseract-ocr/5 input.png output -l migne --psm 6
+```
 
-    unzip ocrd-testset.zip -d data/ocrd-ground-truth
-    make training MODEL_NAME=ocrd START_MODEL=deu_latf TESSDATA=~/tessdata_best MAX_ITERATIONS=10000 &
-    # Make data/ocrd/ocrd.plot_cer.png and plot_log.png (repeat during/after training)
-    make plot MODEL_NAME=ocrd
+Windows:
 
-Which should then look like this:
+```powershell
+copy .\migne.traineddata "C:\Program Files\Tesseract-OCR\tessdata\migne.traineddata"
+tesseract input.png output -l migne --psm 6
+```
 
-![ocrd.plot_cer.png](./ocrd.plot_cer.png)
+If Tesseract is installed elsewhere, use the matching parent directory with `--tessdata-dir`:
+
+```powershell
+tesseract --tessdata-dir "C:\Program Files\Tesseract-OCR" input.png output -l migne --psm 6
+```
+
+For isolated line crops, `--psm 7` is often more appropriate than `--psm 6`.
+
+For synthetic generation through the local Python wrapper or the chunked shell pipeline, see:
+
+- [`docs/cli_training_guidelines.md`](./docs/cli_training_guidelines.md)
+- [`make_train_v2.sh`](./make_train_v2.sh)
+- [`docs/model_notes.md`](./docs/model_notes.md)
+
+The [`example`](./example) directory contains a small side-by-side sample set. In that folder, files with `LLM` in the name were generated by a vision large language model rather than by the `migne` Tesseract model itself.
+
+The OCR examples currently stored in this repository were generated with Tesseract's default page segmentation mode:
+
+```bash
+tesseract PG001-317.png PLG001-317-lat_grc-vanila -l lat+grc
+tesseract PG001-317.png PLG001-317-migne -l migne
+```
+
+For a fuller comparison of the example outputs, training-data notes, and provenance links, see [`docs/model_notes.md`](./docs/model_notes.md).
+
+## Data Provenance
+
+This repository is a training workspace. It does not claim authorship of the external source corpora used to derive training text or OCR inputs.
+
+Relevant external sources for the broader project include:
+
+- `Patrologia Graeca (OCRized and analyzed texts)` on Zenodo:
+  <https://zenodo.org/records/15780625?preview_file=PG.zip>
+- Versioned DOI: `10.5281/zenodo.15780625`
+- All-versions DOI: `10.5281/zenodo.15780624`
+- Raw data / related repository: <https://github.com/calfa-co/Patrologia-Graeca>
+
+That Zenodo dataset is described as part of the CGPG project led by Jean-Marie Auwers, with project contributors including Chahan Vidal-Gorene, Bastien Kindt, and Veronique Somers, and is published under `CC BY 4.0`.
+
+`BibliothecaPatristica` provides the larger project context for how those external materials are incorporated into OCR, normalization, and downstream text workflows.
+
+The current `migne` training approach is largely based on semi-synthetic material plus a smaller set of real line examples cropped from the original source material. Additional notes and related links are collected in [`docs/model_notes.md`](./docs/model_notes.md).
+
+## Status and Limitations
+
+The current tracked repository reflects an active research and engineering workspace, not a finalized public OCR release.
+
+Current limitations:
+
+- training paths in the repo support both from-scratch and continuation workflows
+- the versioned `migne.traineddata` in this repository should be treated as an experimental snapshot
+- Greek-aware assets and mixed-script handling exist in the codebase, but corpus handling is still specialized and incomplete
+- local worktrees may accumulate large untracked artifacts such as checkpoints, rendered data, and experiments
+- evaluation methodology and release-grade benchmark reporting are still better documented in project notes than in a stable public model card
+
+## Documentation Map
+
+- [`README.md`](./README.md): project overview, scope, installation, and basic inference
+- [`docs/model_notes.md`](./docs/model_notes.md): qualitative example comparison, training-data notes, and provenance links
+- [`docs/cli_training_guidelines.md`](./docs/cli_training_guidelines.md): wrapper-level generation notes and operational CLI details
+- [`pipeline_bibliotheca_patristica.md`](./pipeline_bibliotheca_patristica.md): broader technical pipeline context from the main project
+- [`src/README.md`](./src/README.md): bundled upstream-style `tesstrain` usage reference
+
+## Repository Notes
+
+Important tracked files:
+
+- [`Makefile`](./Makefile)
+- [`train.sh`](./train.sh)
+- [`make_train_v2.sh`](./make_train_v2.sh)
+- [`pipeline_bibliotheca_patristica.md`](./pipeline_bibliotheca_patristica.md)
+- [`docs/cli_training_guidelines.md`](./docs/cli_training_guidelines.md)
+- [`docs/model_notes.md`](./docs/model_notes.md)
+
+If you are looking for the generic `tesstrain` package entrypoints, they remain available under [`src/README.md`](./src/README.md) and [`src/tesstrain`](./src/tesstrain), but they are secondary here to the `migne` workflow documented in this repository.
 
 ## License
 
-Software is provided under the terms of the `Apache 2.0` license.
+This repository's tracked code remains under the `Apache 2.0` license; see [`LICENSE`](./LICENSE).
 
-Sample training data provided by [Deutsches Textarchiv](https://deutschestextarchiv.de) is [in the public domain](http://creativecommons.org/publicdomain/mark/1.0/).
-# migne-tesseract
+External resources referenced by this README have their own licenses:
+
+- the Zenodo `Patrologia Graeca` dataset is published under `CC BY 4.0`
+- the related `BibliothecaPatristica` project has its own repository and license terms, which should be checked there directly
+
+License terms for trained weights, derived datasets, or packaged releases should be documented with the specific artifact when those artifacts are published.
