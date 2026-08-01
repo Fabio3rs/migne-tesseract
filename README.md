@@ -217,6 +217,7 @@ Current limitations:
 - [`README.md`](./README.md): project overview, scope, installation, and basic inference
 - [`docs/model_notes.md`](./docs/model_notes.md): qualitative example comparison, training-data notes, and provenance links
 - [`docs/cli_training_guidelines.md`](./docs/cli_training_guidelines.md): wrapper-level generation notes and operational CLI details
+- [`docs/unicode_character_context_analysis.md`](./docs/unicode_character_context_analysis.md): NFD character n-grams, conditional transition entropy, polytonic Greek stack coverage, and unicharset-label auditing
 - [`pipeline_bibliotheca_patristica.md`](./pipeline_bibliotheca_patristica.md): broader technical pipeline context from the main project
 - [`src/README.md`](./src/README.md): bundled upstream-style `tesstrain` usage reference
 
