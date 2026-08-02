@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+from concurrent.futures import ProcessPoolExecutor
 import hashlib
 import heapq
 import json
@@ -55,6 +56,7 @@ except ModuleNotFoundError:
 FEATURE_SEPARATOR = "\0"
 PROTECTED_PREFIXES = frozenset(("U", "S", "M2", "M3", "M4"))
 IMPLICIT_UNICHARSET_UNITS = frozenset((" ",))
+DEFAULT_BATCH_SIZE = 4000
 FEATURE_REPORT_FIELDS = (
     "category",
     "display",
@@ -76,6 +78,391 @@ def feature_key(category: str, value: str) -> str:
 
 def split_feature_key(key: str) -> tuple[str, str]:
     return tuple(key.split(FEATURE_SEPARATOR, 1))  # type: ignore[return-value]
+
+
+_WORKER_ENTRIES: set[tuple[str, ...]] = set()
+_WORKER_CONTEXT_ORDER: int = 3
+_WORKER_UNKNOWN_POLICY = "reject"
+_WORKER_RARE_FEATURES: frozenset[str] = frozenset()
+_WORKER_RARITY_BOOSTS: dict[str, float] = {}
+_WORKER_RARITY_STRENGTH: float = 1.0
+_WORKER_SEED: int = 0
+_WORKER_KEEP_ALL_BILINGUAL: bool = False
+_WORKER_BILINGUAL_PRIORITY: float = 1.0
+
+
+def _init_worker(entries: tuple[tuple[str, ...], ...]) -> None:
+    """Initialize worker-local data for multiprocessed feature extraction."""
+    global _WORKER_ENTRIES
+    _WORKER_ENTRIES = set(entries)
+
+
+def _init_collect_worker(
+    entries: tuple[tuple[str, ...], ...],
+    context_order: int,
+    unknown_policy: str,
+    rare_features: frozenset[str],
+    rarity_boosts: dict[str, float],
+    rarity_strength: float,
+    seed: int,
+    keep_all_bilingual: bool,
+    bilingual_priority: float,
+) -> None:
+    """Initialize collect-worker local state."""
+    global _WORKER_ENTRIES
+    global _WORKER_CONTEXT_ORDER
+    global _WORKER_UNKNOWN_POLICY
+    global _WORKER_RARE_FEATURES
+    global _WORKER_RARITY_BOOSTS
+    global _WORKER_RARITY_STRENGTH
+    global _WORKER_SEED
+    global _WORKER_KEEP_ALL_BILINGUAL
+    global _WORKER_BILINGUAL_PRIORITY
+    _WORKER_ENTRIES = set(entries)
+    _WORKER_CONTEXT_ORDER = context_order
+    _WORKER_UNKNOWN_POLICY = unknown_policy
+    _WORKER_RARE_FEATURES = rare_features
+    _WORKER_RARITY_BOOSTS = rarity_boosts
+    _WORKER_RARITY_STRENGTH = rarity_strength
+    _WORKER_SEED = seed
+    _WORKER_KEEP_ALL_BILINGUAL = keep_all_bilingual
+    _WORKER_BILINGUAL_PRIORITY = bilingual_priority
+
+
+def _batched(iterable: Iterable[tuple[int, str]], size: int) -> Iterator[tuple[tuple[int, str], ...]]:
+    if size < 1:
+        raise ValueError("batch size must be >= 1")
+    batch: list[tuple[int, str]] = []
+    for item in iterable:
+        batch.append(item)
+        if len(batch) >= size:
+            yield tuple(batch)
+            batch.clear()
+    if batch:
+        yield tuple(batch)
+
+
+def _analyze_batch(
+    batch: tuple[tuple[int, str], ...],
+    context_order: int,
+    unknown_policy: str,
+) -> tuple[Counter[str], Counter[str], Counter[str], Counter[str]]:
+    counts: Counter[str] = Counter()
+    strata: Counter[str] = Counter()
+    unknown_units: Counter[str] = Counter()
+    stats: Counter[str] = Counter()
+    for _, line in batch:
+        stats["input_lines"] += 1
+        if not line:
+            stats["empty_lines"] += 1
+            continue
+        unsupported = unsupported_units(line, _WORKER_ENTRIES)
+        if unsupported:
+            unknown_units.update(unsupported)
+            stats["lines_with_unknown_units"] += 1
+            if unknown_policy in ("reject", "error"):
+                continue
+        strata[line_stratum(line)] += 1
+        stats["eligible_lines"] += 1
+        counts.update(extract_features(line, context_order))
+    return counts, strata, unknown_units, stats
+
+
+def _analyze_batch_wrapper(
+    args: tuple[tuple[tuple[int, str], ...], int, str],
+) -> tuple[Counter[str], Counter[str], Counter[str], Counter[str]]:
+    batch, context_order, unknown_policy = args
+    return _analyze_batch(batch, context_order, unknown_policy)
+
+
+def _collect_batch(
+    batch: tuple[tuple[int, str], ...],
+) -> tuple[list[int], Counter[str], list[tuple[str, float, int]]]:
+    mandatory_lines: list[int] = []
+    mandatory_strata: Counter[str] = Counter()
+    candidates: list[tuple[str, float, int]] = []
+    check_unknown = _WORKER_UNKNOWN_POLICY in ("reject", "error")
+    for number, line in batch:
+        if not line:
+            continue
+        if check_unknown:
+            unsupported = unsupported_units(line, _WORKER_ENTRIES)
+            if unsupported:
+                continue
+        stratum = line_stratum(line)
+        if _WORKER_KEEP_ALL_BILINGUAL and stratum == "bilingual":
+            mandatory_lines.append(number)
+            mandatory_strata[stratum] += 1
+            continue
+        features = extract_features(line, _WORKER_CONTEXT_ORDER)
+        is_mandatory = False
+        boost = 1.0
+        for key in features:
+            if key in _WORKER_RARE_FEATURES:
+                is_mandatory = True
+                break
+            score = _WORKER_RARITY_BOOSTS.get(key)
+            if score is not None and score > boost:
+                boost = score
+        if is_mandatory:
+            mandatory_lines.append(number)
+            mandatory_strata[stratum] += 1
+            continue
+        weight = 1.0 + _WORKER_RARITY_STRENGTH * (boost - 1.0)
+        if stratum == "bilingual":
+            weight *= _WORKER_BILINGUAL_PRIORITY
+        priority = stable_priority(_WORKER_SEED, number, weight)
+        candidates.append((stratum, -priority, -number))
+    return mandatory_lines, mandatory_strata, candidates
+
+
+def _collect_batch_wrapper(
+    batch: tuple[tuple[int, str], ...],
+) -> tuple[list[int], Counter[str], list[tuple[str, float, int]]]:
+    return _collect_batch(batch)
+
+
+def _analyze_corpus_serial(
+    input_path: Path,
+    entries: set[tuple[str, ...]],
+    context_order: int,
+    unknown_policy: str,
+) -> dict:
+    counts: Counter[str] = Counter()
+    strata: Counter[str] = Counter()
+    unknown_units: Counter[str] = Counter()
+    stats: Counter[str] = Counter()
+    for _, line in iter_normalized_lines(input_path):
+        stats["input_lines"] += 1
+        if not line:
+            stats["empty_lines"] += 1
+            continue
+        unsupported = unsupported_units(line, entries)
+        if unsupported:
+            unknown_units.update(unsupported)
+            stats["lines_with_unknown_units"] += 1
+            if unknown_policy in ("reject", "error"):
+                continue
+        strata[line_stratum(line)] += 1
+        stats["eligible_lines"] += 1
+        counts.update(extract_features(line, context_order))
+    return {
+        "counts": counts,
+        "strata": strata,
+        "unknown_units": unknown_units,
+        "stats": stats,
+    }
+
+
+def _analyze_corpus_parallel(
+    input_path: Path,
+    context_order: int,
+    unknown_policy: str,
+    jobs: int,
+    entries: set[tuple[str, ...]],
+    batch_size: int,
+) -> dict:
+    total_counts: Counter[str] = Counter()
+    total_strata: Counter[str] = Counter()
+    total_unknown_units: Counter[str] = Counter()
+    total_stats: Counter[str] = Counter()
+
+    with ProcessPoolExecutor(
+        max_workers=jobs,
+        initializer=_init_worker,
+        initargs=(tuple(entries),),
+    ) as executor:
+        payloads = (
+            (batch, context_order, unknown_policy)
+            for batch in _batched(iter_normalized_lines(input_path), batch_size)
+        )
+        for batch_counts, batch_strata, batch_unknown, batch_stats in executor.map(
+            _analyze_batch_wrapper,
+            payloads,
+        ):
+            total_counts.update(batch_counts)
+            total_strata.update(batch_strata)
+            total_unknown_units.update(batch_unknown)
+            total_stats.update(batch_stats)
+
+    return {
+        "counts": total_counts,
+        "strata": total_strata,
+        "unknown_units": total_unknown_units,
+        "stats": total_stats,
+    }
+
+
+def _collect_selection_serial(
+    input_path: Path,
+    entries: set[tuple[str, ...]],
+    global_counts: Mapping[str, int],
+    desired: Mapping[str, int],
+    strata: Mapping[str, int],
+    *,
+    target_lines: int,
+    context_order: int,
+    unknown_policy: str,
+    rare_threshold: int,
+    alpha: float,
+    rarity_strength: float,
+    max_rarity_boost: float,
+    seed: int,
+    keep_all_bilingual: bool,
+    bilingual_priority: float,
+) -> tuple[set[int], set[int], dict[str, int]]:
+    rare_features = {
+        key
+        for key, count in global_counts.items()
+        if protected_feature(key) and count <= rare_threshold
+    }
+    rarity_boosts = feature_rarity_boosts(
+        global_counts, category_maxima(global_counts), alpha, max_rarity_boost
+    )
+    mandatory: set[int] = set()
+    mandatory_strata: Counter[str] = Counter()
+    heaps: dict[str, list[tuple[float, int]]] = {key: [] for key in strata}
+
+    for number, line in iter_normalized_lines(input_path):
+        if not line:
+            continue
+        unsupported = unsupported_units(line, entries)
+        if unsupported and unknown_policy in ("reject", "error"):
+            continue
+        stratum = line_stratum(line)
+        if keep_all_bilingual and stratum == "bilingual":
+            mandatory.add(number)
+            mandatory_strata[stratum] += 1
+            continue
+        features = extract_features(line, context_order)
+        is_mandatory = not rare_features.isdisjoint(features)
+        if is_mandatory:
+            mandatory.add(number)
+            mandatory_strata[stratum] += 1
+            continue
+
+        capacity = desired.get(stratum, 0)
+        if not capacity:
+            continue
+        boost = max((rarity_boosts[key] for key in features), default=1.0)
+        weight = 1.0 + rarity_strength * (boost - 1.0)
+        if stratum == "bilingual":
+            weight *= bilingual_priority
+        priority = stable_priority(seed, number, weight)
+        item = (-priority, -number)
+        heap = heaps[stratum]
+        if len(heap) < capacity:
+            heapq.heappush(heap, item)
+        elif item > heap[0]:
+            heapq.heapreplace(heap, item)
+
+    allocation = adjust_allocation_for_mandatory(
+        desired, mandatory_strata, target_lines
+    )
+    selected = set(mandatory)
+    for stratum, heap in heaps.items():
+        needed = allocation.get(stratum, 0) - mandatory_strata.get(stratum, 0)
+        while len(heap) > needed:
+            heapq.heappop(heap)
+        selected.update(-line_number for _, line_number in heap)
+
+    return selected, mandatory, allocation
+
+
+def _collect_selection_parallel(
+    input_path: Path,
+    entries: set[tuple[str, ...]],
+    global_counts: Mapping[str, int],
+    desired: Mapping[str, int],
+    strata: Mapping[str, int],
+    *,
+    target_lines: int,
+    context_order: int,
+    unknown_policy: str,
+    rare_threshold: int,
+    alpha: float,
+    rarity_strength: float,
+    max_rarity_boost: float,
+    seed: int,
+    jobs: int,
+    batch_size: int,
+    keep_all_bilingual: bool,
+    bilingual_priority: float,
+) -> tuple[set[int], set[int], dict[str, int]]:
+    rare_features = frozenset(
+        key
+        for key, count in global_counts.items()
+        if protected_feature(key) and count <= rare_threshold
+    )
+    rarity_boosts = feature_rarity_boosts(
+        global_counts, category_maxima(global_counts), alpha, max_rarity_boost
+    )
+    mandatory: set[int] = set()
+    mandatory_strata: Counter[str] = Counter()
+    heaps: dict[str, list[tuple[float, int]]] = {
+        key: [] for key in strata
+    }
+
+    with ProcessPoolExecutor(
+        max_workers=jobs,
+        initializer=_init_collect_worker,
+        initargs=(
+            tuple(entries),
+            context_order,
+            unknown_policy,
+            rare_features,
+            rarity_boosts,
+            rarity_strength,
+            seed,
+            keep_all_bilingual,
+            bilingual_priority,
+        ),
+    ) as executor:
+        payloads = (
+            batch
+            for batch in _batched(iter_normalized_lines(input_path), batch_size)
+        )
+        for mandatory_batch, mandatory_strata_batch, candidates in executor.map(
+            _collect_batch_wrapper,
+            payloads,
+        ):
+            mandatory.update(mandatory_batch)
+            mandatory_strata.update(mandatory_strata_batch)
+            for stratum, neg_priority, neg_line_number in candidates:
+                capacity = desired.get(stratum, 0)
+                if not capacity:
+                    continue
+                item = (neg_priority, neg_line_number)
+                heap = heaps[stratum]
+                if len(heap) < capacity:
+                    heapq.heappush(heap, item)
+                elif item > heap[0]:
+                    heapq.heapreplace(heap, item)
+
+    if len(mandatory) > target_lines:
+        eligible = sum(strata.values())
+        minimum_fraction = len(mandatory) / eligible if eligible else 0.0
+        raise ValueError(
+            f"mandatory selection requires {len(mandatory)} lines, "
+            f"more than target {target_lines} "
+            f"({minimum_fraction:.2%} of {eligible} eligible lines); "
+            "raise the target or lower --rare-threshold"
+        )
+
+    allocation = adjust_allocation_for_mandatory(desired, mandatory_strata, target_lines)
+    selected = set(mandatory)
+    for stratum, heap in heaps.items():
+        needed = allocation.get(stratum, 0) - mandatory_strata.get(stratum, 0)
+        while len(heap) > needed:
+            heapq.heappop(heap)
+        selected.update(-line_number for _, line_number in heap)
+
+    if len(selected) != target_lines:
+        raise RuntimeError(
+            f"internal selection error: selected {len(selected)}, expected {target_lines}"
+        )
+
+    return selected, mandatory, allocation
 
 
 @lru_cache(maxsize=None)
@@ -276,40 +663,29 @@ def analyze_corpus(
     *,
     context_order: int,
     unknown_policy: str,
+    jobs: int,
+    batch_size: int = DEFAULT_BATCH_SIZE,
 ) -> dict:
-    counts: Counter[str] = Counter()
-    strata: Counter[str] = Counter()
-    unknown_units: Counter[str] = Counter()
-    stats: Counter[str] = Counter()
+    if jobs <= 1:
+        result = _analyze_corpus_serial(input_path, entries, context_order, unknown_policy)
+    else:
+        result = _analyze_corpus_parallel(
+            input_path,
+            context_order,
+            unknown_policy,
+            jobs,
+            entries,
+            batch_size,
+        )
 
-    for _, line in iter_normalized_lines(input_path):
-        stats["input_lines"] += 1
-        if not line:
-            stats["empty_lines"] += 1
-            continue
-        unsupported = unsupported_units(line, entries)
-        if unsupported:
-            unknown_units.update(unsupported)
-            stats["lines_with_unknown_units"] += 1
-            if unknown_policy in ("reject", "error"):
-                continue
-        stratum = line_stratum(line)
-        strata[stratum] += 1
-        stats["eligible_lines"] += 1
-        counts.update(extract_features(line, context_order))
-
-    if unknown_policy == "error" and unknown_units:
+    if unknown_policy == "error" and result["unknown_units"]:
+        unknown_units = result["unknown_units"]
         examples = ", ".join(
             f"{unicode_escape(unit)} ({count})"
             for unit, count in unknown_units.most_common(10)
         )
         raise ValueError(f"unsupported unicharset units found: {examples}")
-    return {
-        "counts": counts,
-        "strata": strata,
-        "unknown_units": unknown_units,
-        "stats": stats,
-    }
+    return result
 
 
 def category_maxima(counts: Mapping[str, int]) -> dict[str, int]:
@@ -334,75 +710,50 @@ def collect_selection(
     rarity_strength: float,
     max_rarity_boost: float,
     seed: int,
+    jobs: int,
+    batch_size: int = DEFAULT_BATCH_SIZE,
+    keep_all_bilingual: bool = False,
+    bilingual_priority: float = 1.0,
 ) -> tuple[set[int], set[int], dict[str, int]]:
     desired = proportional_allocation(strata, target_lines)
-    maxima = category_maxima(global_counts)
-    rare_features = {
-        key
-        for key, count in global_counts.items()
-        if protected_feature(key) and count <= rare_threshold
-    }
-    rarity_boosts = feature_rarity_boosts(
-        global_counts, maxima, alpha, max_rarity_boost
-    )
-    mandatory: set[int] = set()
-    mandatory_strata: Counter[str] = Counter()
-    # Max-heaps represented by negative priority.  Capacity is the initial
-    # proportional allocation; final nonmandatory allocations never exceed it.
-    heaps: dict[str, list[tuple[float, int]]] = {
-        key: [] for key in strata
-    }
-
-    for number, line in iter_normalized_lines(input_path):
-        if not line:
-            continue
-        unsupported = unsupported_units(line, entries)
-        if unsupported and unknown_policy in ("reject", "error"):
-            continue
-        stratum = line_stratum(line)
-        features = extract_features(line, context_order)
-        is_mandatory = not rare_features.isdisjoint(features)
-        if is_mandatory:
-            mandatory.add(number)
-            mandatory_strata[stratum] += 1
-            continue
-
-        capacity = desired.get(stratum, 0)
-        if not capacity:
-            continue
-        boost = max((rarity_boosts[key] for key in features), default=1.0)
-        weight = 1.0 + rarity_strength * (boost - 1.0)
-        priority = stable_priority(seed, number, weight)
-        item = (-priority, -number)
-        heap = heaps[stratum]
-        if len(heap) < capacity:
-            heapq.heappush(heap, item)
-        elif item > heap[0]:
-            heapq.heapreplace(heap, item)
-
-    if len(mandatory) > target_lines:
-        eligible = sum(strata.values())
-        minimum_fraction = len(mandatory) / eligible if eligible else 0.0
-        raise ValueError(
-            f"rare-feature protection requires {len(mandatory)} lines, "
-            f"more than target {target_lines} "
-            f"({minimum_fraction:.2%} of {eligible} eligible lines); "
-            "raise the target or lower --rare-threshold"
+    if jobs <= 1:
+        return _collect_selection_serial(
+            input_path,
+            entries,
+            global_counts,
+            desired,
+            strata,
+            target_lines=target_lines,
+            context_order=context_order,
+            unknown_policy=unknown_policy,
+            rare_threshold=rare_threshold,
+            alpha=alpha,
+            rarity_strength=rarity_strength,
+            max_rarity_boost=max_rarity_boost,
+            seed=seed,
+            keep_all_bilingual=keep_all_bilingual,
+            bilingual_priority=bilingual_priority,
         )
-    allocation = adjust_allocation_for_mandatory(
-        desired, mandatory_strata, target_lines
+
+    return _collect_selection_parallel(
+        input_path,
+        entries,
+        global_counts,
+        desired,
+        strata,
+        target_lines=target_lines,
+        context_order=context_order,
+        unknown_policy=unknown_policy,
+        rare_threshold=rare_threshold,
+        alpha=alpha,
+        rarity_strength=rarity_strength,
+        max_rarity_boost=max_rarity_boost,
+        seed=seed,
+        jobs=jobs,
+        batch_size=batch_size,
+        keep_all_bilingual=keep_all_bilingual,
+        bilingual_priority=bilingual_priority,
     )
-    selected = set(mandatory)
-    for stratum, heap in heaps.items():
-        needed = allocation.get(stratum, 0) - mandatory_strata.get(stratum, 0)
-        while len(heap) > needed:
-            heapq.heappop(heap)
-        selected.update(-line_number for _, line_number in heap)
-    if len(selected) != target_lines:
-        raise RuntimeError(
-            f"internal selection error: selected {len(selected)}, expected {target_lines}"
-        )
-    return selected, mandatory, allocation
 
 
 def safe_destinations(
@@ -575,6 +926,10 @@ def select_training_subset(
     rarity_strength: float = 1.0,
     max_rarity_boost: float = 20.0,
     seed: int = 0,
+    jobs: int = 1,
+    batch_size: int = DEFAULT_BATCH_SIZE,
+    keep_all_bilingual: bool = False,
+    bilingual_priority: float = 1.0,
     unknown_policy: str = "reject",
     summary_path: Path | None = None,
     feature_report_path: Path | None = None,
@@ -587,6 +942,10 @@ def select_training_subset(
         raise ValueError("keep_fraction must be in (0, 1]")
     if rare_threshold < 0 or not 0 < alpha <= 1 or context_order not in range(0, 4):
         raise ValueError("invalid threshold, alpha, or context_order")
+    if jobs < 1 or batch_size < 1:
+        raise ValueError("jobs and batch_size must be >= 1")
+    if bilingual_priority <= 0:
+        raise ValueError("bilingual-priority must be > 0")
     summary_path = summary_path or default_sidecar(output_path, ".selection.json")
     safe_destinations(
         input_path,
@@ -600,6 +959,8 @@ def select_training_subset(
         entries,
         context_order=context_order,
         unknown_policy=unknown_policy,
+        jobs=jobs,
+        batch_size=batch_size,
     )
     eligible = analysis["stats"]["eligible_lines"]
     if target_lines is None:
@@ -621,6 +982,10 @@ def select_training_subset(
         rarity_strength=rarity_strength,
         max_rarity_boost=max_rarity_boost,
         seed=seed,
+        jobs=jobs,
+        batch_size=batch_size,
+        keep_all_bilingual=keep_all_bilingual,
+        bilingual_priority=bilingual_priority,
     )
     selected_features, selected_strata = write_selected_output(
         input_path,
@@ -665,6 +1030,10 @@ def select_training_subset(
             "rarity_strength": rarity_strength,
             "max_rarity_boost": max_rarity_boost,
             "seed": seed,
+            "jobs": jobs,
+            "batch_size": batch_size,
+            "keep_all_bilingual": keep_all_bilingual,
+            "bilingual_priority": bilingual_priority,
             "unknown_policy": unknown_policy,
         },
         "corpus": dict(analysis["stats"]),
@@ -728,6 +1097,29 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-rarity-boost", type=float, default=20.0)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument(
+        "--jobs",
+        type=int,
+        default=1,
+        help="number of parallel worker processes (1 = serial)",
+    )
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=DEFAULT_BATCH_SIZE,
+        help="lines per worker batch when --jobs > 1",
+    )
+    parser.add_argument(
+        "--keep-all-bilingual-lines",
+        action="store_true",
+        help="force all bilingual lines into the output regardless of target fraction",
+    )
+    parser.add_argument(
+        "--bilingual-priority",
+        type=float,
+        default=1.0,
+        help="multiply selection weight for bilingual lines (default: 1.0)",
+    )
+    parser.add_argument(
         "--unknown-policy",
         choices=("reject", "error", "keep"),
         default="reject",
@@ -758,6 +1150,10 @@ def main(argv: list[str] | None = None) -> int:
             rarity_strength=args.rarity_strength,
             max_rarity_boost=args.max_rarity_boost,
             seed=args.seed,
+            jobs=args.jobs,
+            batch_size=args.batch_size,
+            keep_all_bilingual=args.keep_all_bilingual_lines,
+            bilingual_priority=args.bilingual_priority,
             unknown_policy=args.unknown_policy,
             summary_path=args.summary,
             feature_report_path=args.feature_report,

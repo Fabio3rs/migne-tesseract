@@ -21,8 +21,8 @@ CHUNK_STRATEGY="balanced"
 
 # Renderização
 LEADINGS_WEIGHTED=(
-  4 4 4 4 5 5 5 6 6
-  7 7 7 8 8 8 9 9 9 10 10
+  4 4 4 4 5 5 6 6
+  7 7 7 8 8 8 9 9 9 10 10 10
   11 12 13 14
   16 18 20 24 26 32
 )
@@ -30,6 +30,7 @@ EXPOSURES=(-2 -1 0 1 2)
 PTSIZE=11
 PAGES_PER_RUN=200
 DISTORT=true
+MAX_JOBS=4
 START_CHUNK=""
 DISTORT_PROB=1.0
 FONT_BLOCK_SIZE=0   # 0 = usar todas as fontes; >0 = tamanho do bloco aleatório por chunk
@@ -74,6 +75,7 @@ Renderização:
       --exposures "E1 E2 ..."  Lista de exposures               (padrão: "${EXPOSURES[*]}")
       --no-distort            Desativa --distort_image
       --distort-prob FLOAT    Probabilidade (0..1) de aplicar --distort_image por chunk (padrão: $DISTORT_PROB)
+      -j, --jobs N            Jobs em paralelo (padrão: $MAX_JOBS)
       --font-block-size N     Qtd. de fontes sorteadas por chunk (0 = todas)  (padrão: $FONT_BLOCK_SIZE)
   -f, --fonts "F1" "F2" ...   Lista de fontes (substitui o padrão)
 
@@ -114,6 +116,7 @@ while [[ $# -gt 0 ]]; do
        --ptsize)          PTSIZE="$2";           shift 2 ;;
        --exposures)       IFS=' ' read -r -a EXPOSURES <<< "$2"; shift 2 ;;
        --no-distort)      DISTORT=false;         shift ;;
+  -j|--jobs)            MAX_JOBS="$2";         shift 2 ;;
   --distort-prob)    DISTORT_PROB="$2";    shift 2 ;;
        --font-block-size) FONT_BLOCK_SIZE="$2";  shift 2 ;;
     -s|--start-from)      START_CHUNK="$2";      shift 2 ;;
@@ -134,6 +137,12 @@ N_FONTS_TOTAL=${#FONTLIST[@]}
 if [[ "$FONT_BLOCK_SIZE" -gt 0 && "$FONT_BLOCK_SIZE" -gt "$N_FONTS_TOTAL" ]]; then
   echo "⚠ --font-block-size $FONT_BLOCK_SIZE > total de fontes ($N_FONTS_TOTAL); usando todas."
   FONT_BLOCK_SIZE=0
+fi
+
+# Valida MAX_JOBS
+if [[ ! "$MAX_JOBS" =~ ^[0-9]+$ ]] || [[ "$MAX_JOBS" -lt 1 ]]; then
+  echo "✗ --jobs precisa ser um inteiro >= 1 (valor recebido: $MAX_JOBS)"
+  exit 1
 fi
 
 DISTORT_FLAG=""
@@ -208,9 +217,81 @@ log "Fontes:     ${FONTLIST[*]}"
 log "FontBlock:  ${FONT_BLOCK_SIZE} (0=todas)"
 log "Exposures:  ${EXPOSURES[*]}"
 log "Point size: $PTSIZE  |  Max pages: $PAGES_PER_RUN  |  Distort: $DISTORT"
+log "Jobs:       $MAX_JOBS"
+
+render_chunk() {
+  local chunk_dir="$1"
+  local chunk_id chunk_text chunk_output
+  local leading rand cmp
+  local DISTORT_FLAG_CHUNK=""
+  local n_lstmf
+  local -a CHUNK_FONTS
+  local -a USING_EXPOSURES
+
+  chunk_id=$(basename "$chunk_dir")
+  chunk_text="$chunk_dir/text.txt"
+  chunk_output="${RENDERED_DIR}/${chunk_id}"
+
+  # Seleciona subconjunto de fontes por chunk (se FONT_BLOCK_SIZE > 0)
+  if [[ "$FONT_BLOCK_SIZE" -gt 0 ]]; then
+    mapfile -t CHUNK_FONTS < <(printf '%s\n' "${FONTLIST[@]}" | shuf | head -n "$FONT_BLOCK_SIZE")
+  else
+    CHUNK_FONTS=("${FONTLIST[@]}")
+  fi
+  log "  -> [${chunk_id}] fontes (${#CHUNK_FONTS[@]}): ${CHUNK_FONTS[*]}"
+
+  leading="${LEADINGS_WEIGHTED[$RANDOM % ${#LEADINGS_WEIGHTED[@]}]}"
+
+  # Decide per-chunk whether to enable --distort_image based on DISTORT and DISTORT_PROB
+  if $DISTORT; then
+    # generate random float in [0,1)
+    rand=$(awk 'BEGIN {srand(); printf("%.6f\n", rand())}')
+    cmp=$(awk -v r="$rand" -v p="$DISTORT_PROB" 'BEGIN {print (r < p) ? 1 : 0}')
+    if [[ "$cmp" -eq 1 ]]; then
+      DISTORT_FLAG_CHUNK="--distort_image"
+      log "  -> [${chunk_id}] distorção: ON (rand=$rand < prob=$DISTORT_PROB)"
+    else
+      log "  -> [${chunk_id}] distorção: OFF (rand=$rand >= prob=$DISTORT_PROB)"
+    fi
+  else
+    log "  -> [${chunk_id}] distorção global desativada (--no-distort)"
+  fi
+
+  USING_EXPOSURES=("${EXPOSURES[@]}")
+  if [[ "$FONT_BLOCK_SIZE" -gt 0 ]]; then
+    mapfile -t USING_EXPOSURES < <(printf '%s\n' "${USING_EXPOSURES[@]}" | shuf | head -n "$FONT_BLOCK_SIZE")
+  fi
+  log "  -> [${chunk_id}] exposições (${#USING_EXPOSURES[@]}): ${USING_EXPOSURES[*]}"
+
+  python3 -m tesstrain \
+      --fontlist "${CHUNK_FONTS[@]}" \
+      --langdata_dir "$LANGDATA_DIR" \
+      --tessdata_dir "$TESSDATA_DIR" \
+      --lang "$LANG" \
+      --training_text "$chunk_text" \
+      --fonts_dir "$FONTS_DIR" \
+      --wordlist "$WORDLIST" \
+      --maxpages "$PAGES_PER_RUN" \
+      --exposures "${USING_EXPOSURES[@]}" \
+      --ptsize "$PTSIZE" \
+      --output_dir "$chunk_output" \
+      --linedata_only \
+      --leading "$leading" \
+      ${DISTORT_FLAG_CHUNK} \
+      || {
+        echo "⚠ Falha ao renderizar $chunk_id"
+        return 1
+      }
+
+  n_lstmf=$(find "$chunk_output" -name "*.lstmf" | wc -l)
+  log "✓ $chunk_id — $n_lstmf .lstmf gerados"
+  return 0
+}
 
 FOUND_START=false
 [[ -z "$START_CHUNK" ]] && FOUND_START=true
+RUNNING_JOBS=0
+FAILED_JOBS=0
 
 for chunk_dir in "$CHUNKS_DIR/chunk_"*; do
   chunk_id=$(basename "$chunk_dir")
@@ -235,61 +316,28 @@ for chunk_dir in "$CHUNKS_DIR/chunk_"*; do
 
   mkdir -p "$chunk_output"
   log "Renderizando $chunk_id..."
+  render_chunk "$chunk_dir" &
+  RUNNING_JOBS=$((RUNNING_JOBS + 1))
 
-  # Seleciona subconjunto de fontes por chunk (se FONT_BLOCK_SIZE > 0)
-  if [[ "$FONT_BLOCK_SIZE" -gt 0 ]]; then
-    mapfile -t CHUNK_FONTS < <(printf '%s\n' "${FONTLIST[@]}" | shuf | head -n "$FONT_BLOCK_SIZE")
-  else
-    CHUNK_FONTS=("${FONTLIST[@]}")
-  fi
-  log "  -> fontes (${#CHUNK_FONTS[@]}): ${CHUNK_FONTS[*]}"
-
-  leading="${LEADINGS_WEIGHTED[$RANDOM % ${#LEADINGS_WEIGHTED[@]}]}"
-  # Decide per-chunk whether to enable --distort_image based on DISTORT and DISTORT_PROB
-  DISTORT_FLAG_CHUNK=""
-  if $DISTORT; then
-    # generate random float in [0,1)
-    rand=$(awk 'BEGIN {srand(); printf("%.6f\n", rand())}')
-    cmp=$(awk -v r="$rand" -v p="$DISTORT_PROB" 'BEGIN {print (r < p) ? 1 : 0}')
-    if [[ "$cmp" -eq 1 ]]; then
-      DISTORT_FLAG_CHUNK="--distort_image"
-      log "  -> distorção: ON (rand=$rand < prob=$DISTORT_PROB)"
-    else
-      log "  -> distorção: OFF (rand=$rand >= prob=$DISTORT_PROB)"
+  if (( RUNNING_JOBS >= MAX_JOBS )); then
+    if ! wait -n; then
+      FAILED_JOBS=$((FAILED_JOBS + 1))
     fi
-  else
-    log "  -> distorção global desativada (--no-distort)"
+    RUNNING_JOBS=$((RUNNING_JOBS - 1))
   fi
-
-  USING_EXPOSURES=("${EXPOSURES[@]}")
-  if [[ "$FONT_BLOCK_SIZE" -gt 0 ]]; then
-    mapfile -t USING_EXPOSURES < <(printf '%s\n' "${USING_EXPOSURES[@]}" | shuf | head -n "$FONT_BLOCK_SIZE")
-  fi
-  log "  -> exposições (${#USING_EXPOSURES[@]}): ${USING_EXPOSURES[*]}"
-
-  python3 -m tesstrain \
-      --fontlist "${CHUNK_FONTS[@]}" \
-      --langdata_dir "$LANGDATA_DIR" \
-      --tessdata_dir "$TESSDATA_DIR" \
-      --lang "$LANG" \
-      --training_text "$chunk_text" \
-      --fonts_dir "$FONTS_DIR" \
-      --wordlist "$WORDLIST" \
-      --maxpages "$PAGES_PER_RUN" \
-      --exposures "${USING_EXPOSURES[@]}" \
-      --ptsize "$PTSIZE" \
-      --output_dir "$chunk_output" \
-      --linedata_only \
-      --leading "$leading" \
-      ${DISTORT_FLAG_CHUNK} \
-      2>&1 | tee -a "$LOG_FILE" || {
-        echo "⚠ Falha ao renderizar $chunk_id"
-        continue
-      }
-
-  N_LSTMF=$(find "$chunk_output" -name "*.lstmf" | wc -l)
-  log "✓ $chunk_id — $N_LSTMF .lstmf gerados"
 done
+
+while (( RUNNING_JOBS > 0 )); do
+  if ! wait -n; then
+    FAILED_JOBS=$((FAILED_JOBS + 1))
+  fi
+  RUNNING_JOBS=$((RUNNING_JOBS - 1))
+done
+
+if (( FAILED_JOBS > 0 )); then
+  echo "✗ $FAILED_JOBS chunk(s) falharam. Veja o log para detalhes: $LOG_FILE"
+  exit 1
+fi
 
 # ===== STAGE 3: GERAR LIST.TRAIN =====
 log_section "STAGE 3: Gerar list.train"
