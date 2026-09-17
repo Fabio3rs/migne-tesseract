@@ -10,6 +10,7 @@ from scripts.clean_mixed_script_training_text import (
     process_line,
     roman_replacement,
 )
+from scripts.greek_punctuation_normalization import GreekPunctuationPolicy
 
 
 def test_drops_nonroman_greek_latin_mixture():
@@ -104,6 +105,22 @@ def test_roman_policy_can_keep_or_drop_line():
 def test_roman_replacement_rejects_ordinary_mixed_words():
     assert roman_replacement("Χvi") == "Xvi"
     assert roman_replacement("xριστοῦ") is None
+
+
+def test_optional_greek_punctuation_policy_is_audited():
+    policy = GreekPunctuationPolicy(apostrophe="’", numeral="ʹ")
+
+    decision = process_line(
+        "ἀλλ´ ἔπραττεν· κεφάλαιον ιγ᾽.",
+        greek_punctuation_policy=policy,
+    )
+
+    assert decision.output_line == "ἀλλ’ ἔπραττεν· κεφάλαιον ιγʹ."
+    assert decision.action == "normalize_greek_punctuation"
+    assert [repair.role for repair in decision.greek_punctuation_repairs] == [
+        "apostrophe",
+        "numeral",
+    ]
 
 
 def test_clean_file_writes_clean_text_and_audit(tmp_path: Path):

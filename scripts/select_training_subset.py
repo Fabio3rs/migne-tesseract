@@ -356,6 +356,16 @@ def _collect_selection_serial(
         elif item > heap[0]:
             heapq.heapreplace(heap, item)
 
+    if len(mandatory) > target_lines:
+        eligible = sum(strata.values())
+        minimum_fraction = len(mandatory) / eligible if eligible else 0.0
+        raise ValueError(
+            f"rare-feature protection requires {len(mandatory)} lines, "
+            f"more than target {target_lines} "
+            f"({minimum_fraction:.2%} of {eligible} eligible lines); "
+            "raise the target or lower --rare-threshold"
+        )
+
     allocation = adjust_allocation_for_mandatory(
         desired, mandatory_strata, target_lines
     )
@@ -443,7 +453,7 @@ def _collect_selection_parallel(
         eligible = sum(strata.values())
         minimum_fraction = len(mandatory) / eligible if eligible else 0.0
         raise ValueError(
-            f"mandatory selection requires {len(mandatory)} lines, "
+            f"rare-feature protection requires {len(mandatory)} lines, "
             f"more than target {target_lines} "
             f"({minimum_fraction:.2%} of {eligible} eligible lines); "
             "raise the target or lower --rare-threshold"

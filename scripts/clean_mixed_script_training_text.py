@@ -26,6 +26,23 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Iterator
 
+try:
+    from scripts.greek_punctuation_normalization import (
+        GreekPunctuationPolicy,
+        GreekPunctuationRepair,
+        format_repairs as format_greek_punctuation_repairs,
+        normalize_greek_punctuation,
+        policy_from_unicharset,
+    )
+except ModuleNotFoundError:
+    from greek_punctuation_normalization import (  # type: ignore
+        GreekPunctuationPolicy,
+        GreekPunctuationRepair,
+        format_repairs as format_greek_punctuation_repairs,
+        normalize_greek_punctuation,
+        policy_from_unicharset,
+    )
+
 
 ROMAN_LATIN_LETTERS = set("IVXLCDMivxlcdm")
 GREEK_ROMAN_EQUIVALENTS = {
@@ -40,6 +57,7 @@ AUDIT_FIELDS = (
     "action",
     "nonroman_mixed_tokens",
     "roman_repairs",
+    "greek_punctuation_repairs",
     "removed_format_characters",
     "normalized_to_nfc",
     "original_line",
@@ -70,6 +88,7 @@ class LineDecision:
     action: str
     nonroman_mixed_tokens: tuple[str, ...] = ()
     roman_repairs: tuple[tuple[str, str], ...] = ()
+    greek_punctuation_repairs: tuple[GreekPunctuationRepair, ...] = ()
     removed_format_characters: tuple[str, ...] = ()
     normalized_to_nfc: bool = False
 
@@ -169,6 +188,7 @@ def process_line(
     *,
     roman_policy: str = "normalize",
     allowlist: set[str] | None = None,
+    greek_punctuation_policy: GreekPunctuationPolicy | None = None,
 ) -> LineDecision:
     allowlist = allowlist or set()
     removed_format_characters = tuple(
@@ -180,6 +200,11 @@ def process_line(
     normalized_line = unicodedata.normalize("NFC", working_line)
     normalized_to_nfc = normalized_line != working_line
     working_line = normalized_line
+    greek_punctuation_repairs: tuple[GreekPunctuationRepair, ...] = ()
+    if greek_punctuation_policy is not None:
+        working_line, greek_punctuation_repairs = normalize_greek_punctuation(
+            working_line, greek_punctuation_policy
+        )
     nonroman: list[str] = []
     roman: list[tuple[TokenSpan, str]] = []
 
@@ -202,6 +227,7 @@ def process_line(
             action="drop_nonroman_mixed",
             nonroman_mixed_tokens=tuple(nonroman),
             roman_repairs=tuple((span.text, replacement) for span, replacement in roman),
+            greek_punctuation_repairs=greek_punctuation_repairs,
             removed_format_characters=removed_format_characters,
             normalized_to_nfc=normalized_to_nfc,
         )
@@ -212,6 +238,7 @@ def process_line(
             output_line="",
             action="drop_mixed_roman",
             roman_repairs=tuple((span.text, replacement) for span, replacement in roman),
+            greek_punctuation_repairs=greek_punctuation_repairs,
             removed_format_characters=removed_format_characters,
             normalized_to_nfc=normalized_to_nfc,
         )
@@ -224,12 +251,15 @@ def process_line(
         actions.append("remove_format_characters")
     if normalized_to_nfc:
         actions.append("normalize_nfc")
+    if greek_punctuation_repairs:
+        actions.append("normalize_greek_punctuation")
 
     return LineDecision(
         keep=True,
         output_line=working_line,
         action="+".join(actions) if actions else "keep",
         roman_repairs=tuple((span.text, replacement) for span, replacement in roman),
+        greek_punctuation_repairs=greek_punctuation_repairs,
         removed_format_characters=removed_format_characters,
         normalized_to_nfc=normalized_to_nfc,
     )
@@ -276,6 +306,7 @@ def clean_file(
     report_path: Path | None,
     roman_policy: str = "normalize",
     allowlist: set[str] | None = None,
+    greek_punctuation_policy: GreekPunctuationPolicy | None = None,
     force: bool = False,
 ) -> Counter[str]:
     destinations = [output_path]
@@ -312,7 +343,10 @@ def clean_file(
                 for line_number, raw_line in enumerate(source, 1):
                     line = raw_line.rstrip("\r\n")
                     decision = process_line(
-                        line, roman_policy=roman_policy, allowlist=allowlist
+                        line,
+                        roman_policy=roman_policy,
+                        allowlist=allowlist,
+                        greek_punctuation_policy=greek_punctuation_policy,
                     )
                     stats["input_lines"] += 1
                     stats[decision.action] += 1
@@ -320,6 +354,9 @@ def clean_file(
                         decision.nonroman_mixed_tokens
                     )
                     stats["roman_tokens"] += len(decision.roman_repairs)
+                    stats["greek_punctuation_repairs"] += len(
+                        decision.greek_punctuation_repairs
+                    )
                     stats["removed_format_characters"] += len(
                         decision.removed_format_characters
                     )
@@ -342,6 +379,9 @@ def clean_file(
                                 ),
                                 "roman_repairs": format_repairs(
                                     decision.roman_repairs
+                                ),
+                                "greek_punctuation_repairs": format_greek_punctuation_repairs(
+                                    decision.greek_punctuation_repairs
                                 ),
                                 "removed_format_characters": format_characters(
                                     decision.removed_format_characters
@@ -388,6 +428,14 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="optional file of mixed-script tokens that must be kept",
     )
+    parser.add_argument(
+        "--unicharset",
+        type=Path,
+        help=(
+            "optional Tesseract unicharset; when supplied, normalize Greek "
+            "apostrophe-like marks to automatically selected supported targets"
+        ),
+    )
     report_group = parser.add_mutually_exclusive_group()
     report_group.add_argument("--report", type=Path, help="audit TSV path")
     report_group.add_argument(
@@ -403,14 +451,22 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if not args.input.is_file():
         raise SystemExit(f"input file not found: {args.input}")
+    if args.unicharset is not None and not args.unicharset.is_file():
+        raise SystemExit(f"unicharset not found: {args.unicharset}")
     report_path = None if args.no_report else (args.report or default_report_path(args.output))
     try:
+        greek_punctuation_policy = (
+            policy_from_unicharset(args.unicharset)
+            if args.unicharset is not None
+            else None
+        )
         stats = clean_file(
             args.input,
             args.output,
             report_path=report_path,
             roman_policy=args.roman_policy,
             allowlist=load_allowlist(args.allowlist),
+            greek_punctuation_policy=greek_punctuation_policy,
             force=args.force,
         )
     except (FileExistsError, ValueError) as exc:
@@ -422,6 +478,7 @@ def main(argv: list[str] | None = None) -> int:
         f"normalized_roman_lines={stats['normalize_mixed_roman']} "
         f"nonroman_mixed_tokens={stats['nonroman_mixed_tokens']} "
         f"roman_tokens={stats['roman_tokens']} "
+        f"greek_punctuation_repairs={stats['greek_punctuation_repairs']} "
         f"removed_format_characters={stats['removed_format_characters']} "
         f"normalized_nfc_lines={stats['normalized_nfc_lines']}"
     )
