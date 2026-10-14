@@ -11,7 +11,7 @@ set -euo pipefail
 LANG="grc"
 LANGDATA_DIR="./langdata_lstm-main"
 TESSDATA_DIR="./langdata_lstm-main"
-TRAINING_TEXT="data/migne/migne.training_text"
+TRAINING_TEXT="teste2.selected-20pct.training_text"
 WORDLIST="./langdata_lstm-main/migne/migne.wordlist"
 FONTS_DIR="/usr/share/fonts"
 
@@ -26,7 +26,7 @@ LEADINGS_WEIGHTED=(
   11 12 13 14
   16 18 20 24 26 32
 )
-EXPOSURES=(-2 -1 0 1 2)
+EXPOSURES=(-2 -1 -1 0 0 0 1 1 2)
 PTSIZE=11
 PAGES_PER_RUN=200
 DISTORT=true
