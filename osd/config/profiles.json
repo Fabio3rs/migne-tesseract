@@ -1,0 +1,8 @@
+{
+  "smoke": {"capture": "clean", "shards": 1, "lines": 20, "per_font": 20, "min_count": 3, "scripts": ["Latin", "Syriac"]},
+  "clean": {"capture": "clean", "shards": 12, "lines": 40, "per_font": 120, "min_count": 12, "scripts": ["Latin", "Greek", "Syriac", "Arabic", "Hebrew", "Armenian", "Ethiopic"], "max_classes": 120},
+  "historical": {"capture": "clean", "wear": 0.6, "shards": 12, "lines": 40, "per_font": 120, "min_count": 12, "scripts": ["Latin", "Greek", "Syriac", "Arabic", "Hebrew", "Armenian", "Ethiopic"], "max_classes": 120},
+  "degraded": {"capture": "mixed", "wear": 0.6, "shards": 12, "lines": 40, "per_font": 120, "min_count": 12, "scripts": ["Latin", "Greek", "Syriac", "Arabic", "Hebrew", "Armenian", "Ethiopic"], "max_classes": 120},
+  "full": {"capture": "mixed", "wear": 0.6, "shards": 12, "lines": 40, "per_font": 120, "min_count": 12, "scripts": ["Latin", "Greek", "Syriac", "Arabic", "Hebrew", "Armenian", "Ethiopic", "Coptic", "Georgian", "Cyrillic", "Devanagari"], "max_classes": 120},
+  "final": {"capture": "clean", "wear": 0.6, "shards": 12, "lines": 40, "per_font": 120, "min_count": 12, "scripts": ["Latin", "Greek", "Syriac", "Arabic", "Hebrew", "Armenian", "Ethiopic", "Coptic", "Georgian", "Cyrillic", "Devanagari"], "max_classes": 120}
+}
