@@ -9,10 +9,12 @@ O treino LSTM do repositório não muda. O ruído de captura vem de `tools/train
 
 ```sh
 make osd-check                               # fontes, módulos, repetição, treino smoke
-make osd-train PROFILE=final SEED=42 JOBS=16  # build/final/model/osd.traineddata
-make osd-boxes PROFILE=final                  # páginas sintéticas com as caixas desenhadas
-make osd-evaluate PROFILE=final               # original e treinado, só em desenvolvimento
-make osd-package PROFILE=final                # build/package/migne-osd.traineddata
+make osd-train PROFILE=final SEED=42 JOBS=16  # só fontes; o osd-letters usa este modelo
+make osd-letters                              # letras reais em build/real, cerca de 4 minutos
+make osd-train PROFILE=real OUT=build/real-s42 SEED=42 JOBS=16
+make osd-boxes PROFILE=real OUT=build/real-s42     # páginas sintéticas com as caixas desenhadas
+make osd-evaluate PROFILE=real OUT=build/real-s42  # original e treinado, só em desenvolvimento
+make osd-package PROFILE=real OUT=build/real-s42   # build/package/migne-osd.traineddata
 ```
 
 O nome do arquivo precisa ser `osd.traineddata` dentro de um diretório próprio:
@@ -47,7 +49,7 @@ A mesma semente produz o mesmo arquivo, byte a byte.
 
 `config/profiles.json` define os perfis: `smoke` (dois alfabetos), `clean`, `historical` (traço desgastado),
 `degraded` (desgaste e ruído de captura do V3), `full` (o mesmo, com copta, georgiano, eslavônico e devanágari) e
-`final`, o recomendado: as onze escritas com desgaste e sem o ruído do V3.
+`final`: as onze escritas com desgaste e sem o ruído do V3. O recomendado é o `real`: o `final` mais letras reais.
 
 `config/scripts.json` define fontes, vocabulário e número máximo de classes por escrita. `wear` é a fração de linhas
 desgastadas e `weight` engrossa fontes mais leves que o tipo impresso.
@@ -61,7 +63,27 @@ O que mais pesou no resultado, em ordem de descoberta:
 
 `corpus/cop.wordlist` e `corpus/chu.wordlist` vêm só dos volumes de desenvolvimento (PO002, PO009 e PO025).
 
+## Letras reais
+
+`pdfocr/tools/ocr/cli/ocr-letters.cpp` pede ao Tesseract a posição de cada símbolo e recorta a mancha de tinta
+correspondente. As fontes são as linhas do `ocr.db`, as linhas classificadas em `.work/ocr-blocos` e páginas da PG e PL.
+A escrita vem das letras do texto; `detected_lang` está errado na maioria das linhas gregas, hebraicas e árabes.
+
+- Latim, grego, hebraico e a maior parte do árabe: o OCR e a transcrição da LLM concordam na letra.
+- Siríaco, etíope, copta, eslavônico e parte do armênio: as transcrições antigas da PO erram muito. Elas só confirmam a
+  escrita da página; a letra vem do OCR, com confiança mínima de 90 e forma parecida com as do mesmo rótulo.
+- Da PO entram os seis volumes de desenvolvimento e as páginas georgianas do PO019, e nunca páginas do benchmark. O
+  PO019 é volume de teste; o uso foi autorizado porque o georgiano não existe em outro lugar. O vocabulário
+  `corpus/kat_po.wordlist` vem das mesmas páginas.
+- `OSD_HOLDOUT="PO002 PO015"` deixa volumes fora do treino, para avaliar neles.
+
+As letras são juntadas em páginas binárias no mesmo formato das sintéticas. Montar frases com elas não mudaria o treino,
+porque o OSD vê cada mancha isolada.
+
+Toda escrita precisa das suas letras reais: uma que só tenha fontes perde votos para as outras. Hebraico tem poucas
+(PG e PL) e devanágari não tem nenhuma.
+
 ## Avaliação
 
 O benchmark fica em `pdfocr/tools/ocr/cli/benchmark-osd.cpp` e o relatório em `pdfocr/benchmark-osd/REPORT.md`.
-Os volumes de teste já foram usados duas vezes. Quem ajustar o modelo com base neles precisa de outro conjunto de teste.
+Os volumes de teste já foram usados três vezes. Quem ajustar o modelo com base neles precisa de outro conjunto de teste.

@@ -38,3 +38,43 @@ Feita com o E5, só em desenvolvimento. O valor é o mesmo nos dois modelos.
 | 100 | 31,5 | 0,443 | 17,7 | 0,210 | – |
 
 Ficou 10. A varredura não foi repetida com o `final`.
+
+## E7: letras reais
+
+Mesmas 260 regiões de desenvolvimento, mínimo 10, sementes 42, 43 e 44. "Volume inédito" é validação cruzada em três
+dobras: cada região é avaliada por um modelo que não viu letras daquele volume. "Página inédita" usa letras dos seis
+volumes, mas nunca das páginas avaliadas; é mais otimista.
+
+| Modelo | Acerto (%) | Macro-F1 | Sem o cirílico (de 237) |
+|---|---|---|---|
+| `final`, só sintético | 82,7 / 83,5 / 84,2 | 0,868 / 0,881 / 0,887 | 200 / 200 / 200 |
+| `real`, volume inédito | 84,2 / 83,1 / 86,2 | 0,883 / 0,872 / 0,913 | 207 / 207 / 208 |
+| `real`, página inédita | 86,9 / 86,9 / 86,9 | 0,920 / 0,921 / 0,923 | 206 / 206 / 206 |
+
+O armênio sobe de 13–14 para 17 de 19. O cirílico só tem letras no PO025: com ele de fora cai para 9–16 de 23, e com
+ele dentro vai a 20.
+
+Uma escrita sem letras reais perde para as que têm:
+
+- sem letras latinas reais, o latim cai para 40–41 de 68 (eram 50–52);
+- em 150 blocos georgianos do PO019 fora do benchmark, o `real` acerta 39 a 49 e o `final`, 66 a 67.
+
+Tirar as letras de PG e PL não muda o resultado (83,1%, uma semente).
+
+### Ampliar os recortes não ajuda
+
+Com o `final`, semente 42: 82,7% no tamanho original, 79,6% em 1,5x, 78,1% em 2x e 76,2% em 3x. As 21 regiões sem
+resposta são quase todas linhas de 70 a 300 px, curtas demais para o OSD.
+
+## E8: letras e vocabulário georgianos do PO019
+
+55 páginas do PO019 fora do benchmark cederam 4.359 letras, e 64 cederam o vocabulário. Para avaliar, elas foram
+divididas em duas metades, cada uma testada por um modelo que não viu suas letras.
+
+| Medida | `final` | `real` com georgiano |
+|---|---|---|
+| 150 blocos georgianos em páginas inéditas | 66 | 148 |
+| Desenvolvimento, sementes 42 / 43 / 44 (%) | 82,7 / 83,5 / 84,2 | 86,9 / 86,5 / 86,9 |
+| Teste, semente 42 (%) | 80,6 | 90,6 |
+
+É o modelo recomendado. O vocabulário inclui palavras das duas metades, o que pode favorecer um pouco a primeira linha.

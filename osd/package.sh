@@ -18,6 +18,12 @@ grep -q 'Script: ' <<< "$found" || { echo "o pacote não carregou" >&2; exit 1; 
 mkdir -p "$out"
 install -m644 "$train/model/osd.traineddata" "$out/migne-osd.traineddata"
 cp "$train/classes.tsv" "$train/steps.tsv" "$train/accepted.tsv" "$out/"
+# Letras reais usadas, se houver.
+rm -f "$out"/letters-*.tsv "$out/real.sha256"
+if [[ -s $train/real.sha256 ]]; then
+    cp "$train/real.sha256" "$out/"
+    for f in summary sources; do cp "${OSD_REAL:-$root/build/real}/$f.tsv" "$out/letters-$f.tsv"; done
+fi
 cp "$root/config/scripts.json" "$root/config/profiles.json" "$root/fonts.sha256" "$out/"
 {
     echo "perfil	$profile"

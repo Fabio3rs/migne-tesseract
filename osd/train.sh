@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Treina o OSD: síntese, seleção de classes, extração, agrupamento, pacote.
 # osd/train.sh PERFIL SAIDA [SEMENTE] [PROCESSOS]
+# Perfis com "real" somam as letras de OSD_REAL (padrão: build/real), extraídas
+# por pdfocr/tools/ocr/cli/ocr-letters.cpp. OSD_HOLDOUT="PO002 PO009" deixa de
+# fora as letras desses volumes, para avaliar neles.
 set -euo pipefail
 root=$(cd "$(dirname "$0")" && pwd)
 profile=${1:?perfil} out=${2:?saída} seed=${3:-42} jobs=${4:-16}
@@ -20,6 +23,18 @@ fi
 step() { printf '%s\t%s\n' "$(date +%s.%N)" "$1" >> "$out/steps.tsv"; echo "== $1" >&2; }
 : > "$out/steps.tsv"
 step synth;   "$root/cli/synth.cpp" --out "$out" --profile "$profile" --seed "$seed" --jobs "$jobs"
+# Letras de um treino anterior neste diretório não podem sobrar.
+find "$out/pages" -name '*_Real*' -delete
+if grep -q "\"$profile\":.*\"real\": true" "$root/config/profiles.json"; then
+    step real
+    real=${OSD_REAL:-$root/build/real}
+    [[ -s $real/summary.tsv ]] || { echo "letras reais ausentes: $real" >&2; exit 1; }
+    while IFS= read -r file; do
+        group=${file##*_Real}; group=${group%%.*}
+        [[ " ${OSD_HOLDOUT:-} " == *" $group "* ]] || cp "$file" "$out/pages/"
+    done < <(find "$real/pages" -name '*_Real*' | LC_ALL=C sort)
+fi
+( cd "$out/pages" && find . -name '*_Real*.tsv' -print0 | LC_ALL=C sort -z | xargs -0r sha256sum ) > "$out/real.sha256"
 step classes; "$root/cli/classes.cpp" --out "$out" --profile "$profile"
 step features
 rm -rf -- "$out/tr"; mkdir "$out/tr"

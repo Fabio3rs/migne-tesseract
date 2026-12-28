@@ -62,8 +62,14 @@ int main(int argc, char **argv) try {
     if (out.empty()) {
         throw std::invalid_argument("informe --out");
     }
-    const json scripts = read_json(root / "config/scripts.json");
+    json scripts = read_json(root / "config/scripts.json");
     const json profile = read_json(root / "config/profiles.json").at(options["--profile"]);
+    // Um perfil pode trocar o vocabulário sem mudar os treinos dos demais.
+    if (profile.contains("words")) {
+        for (const auto &[script, words] : profile["words"].items()) {
+            scripts.at(script)["words"] = words;
+        }
+    }
     const std::uint64_t seed = std::stoull(options["--seed"]);
     const std::string mode = profile.at("capture");
     const double wear = profile.value("wear", 0.);

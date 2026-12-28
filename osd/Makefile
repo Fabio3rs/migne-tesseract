@@ -12,7 +12,11 @@ export OSD_ROOT := $(here)
 model = $(OUT)/model/osd.traineddata
 bench = cd $(PDFOCR) && tools/ocr/cli/benchmark-osd.cpp
 
-.PHONY: osd-check osd-fonts osd-train osd-boxes osd-evaluate osd-package
+# Letras reais para o perfil `real`. Só lê o ocr.db, os blocos e as páginas.
+osd-letters:
+	cd $(PDFOCR) && OSD_MODEL=$(here)/build/final/model tools/ocr/cli/ocr-letters.cpp $(here)/build/real $(JOBS)
+
+.PHONY: osd-check osd-fonts osd-letters osd-train osd-boxes osd-evaluate osd-package
 
 osd-fonts:
 	./fetch-fonts.sh
@@ -21,6 +25,7 @@ osd-check: osd-fonts
 	tests/modules.cpp
 	tests/repeat.sh
 	cd $(PDFOCR) && tools/ocr/tests/osd_benchmark.cpp
+	cd $(PDFOCR) && tools/ocr/tests/letters.cpp
 
 osd-train: osd-fonts
 	./train.sh $(PROFILE) $(OUT) $(SEED) $(JOBS)
@@ -28,7 +33,7 @@ osd-train: osd-fonts
 osd-boxes:
 	cli/boxes.cpp $(OUT) build/boxes
 
-# Só no conjunto de desenvolvimento. O teste já foi usado duas vezes; não ajuste nada com ele.
+# Só no conjunto de desenvolvimento. O teste já foi usado três vezes; não ajuste nada com ele.
 osd-evaluate: $(model)
 	mkdir -p build/evaluation
 	$(bench) run $(BENCH)/dev.jsonl $(here)/build/evaluation/$(notdir $(OUT)).tsv $(JOBS) $(MIN_CHARS) 0 \
